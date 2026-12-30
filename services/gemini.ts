@@ -74,13 +74,46 @@ async function generateWithRetry(send: Sender, contents: any) {
   throw lastError;
 }
 
+// Phone screenshots are often multi-MB PNGs, and base64 adds a third. The proxy rejects bodies
+// over 4 MB (Vercel itself over 4.5 MB), so large images are re-encoded as JPEG first.
+const MAX_IMAGE_CHARS = 1_500_000;
+const MAX_IMAGE_PIXELS = 4_000_000;
+
+async function shrinkImage(src: string): Promise<string> {
+  if (!src.startsWith('data:image/') || src.length <= MAX_IMAGE_CHARS) return src;
+  try {
+    const img = new Image();
+    img.src = src;
+    await img.decode();
+    // Limit by area, not by side, so text in long scrolling screenshots stays readable.
+    let scale = Math.min(1, Math.sqrt(MAX_IMAGE_PIXELS / (img.naturalWidth * img.naturalHeight)));
+    let best = src;
+    for (let i = 0; i < 4; i++, scale *= 0.8) {
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) break;
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const out = canvas.toDataURL('image/jpeg', 0.85);
+      if (out.startsWith('data:image/jpeg') && out.length < best.length) best = out;
+      if (best.length <= MAX_IMAGE_CHARS) break;
+    }
+    return best;
+  } catch {
+    return src; // Format this browser cannot decode (e.g. HEIC in Chrome): send it as is.
+  }
+}
+
 export async function callGemini(prompt: string, image?: string | string[]) {
   const sender = await getSender();
   if (typeof sender === 'string') return sender;
 
   try {
     let contents: any = prompt;
-    const images = image ? (Array.isArray(image) ? image : [image]) : [];
+    const images = await Promise.all((image ? (Array.isArray(image) ? image : [image]) : []).map(shrinkImage));
     if (images.length) {
       const parts = images.map(img => ({
         inlineData: {
@@ -95,6 +128,7 @@ export async function callGemini(prompt: string, image?: string | string[]) {
   } catch (error: any) {
     console.error("Gemini Error:", error);
     const msg: string = error?.message || '';
+    if (/^413\b/.test(msg)) return "圖片太大，請裁切或分成多張後再試。";
     if (/API key not valid|API_KEY_INVALID/i.test(msg)) return "API Key 無效，請檢查設定。";
     if (/^401\b/.test(msg)) return "權限限制: 登入已過期或帳號不在白名單，請重新登入。";
     if (/GEMINI_API_KEY is not configured/.test(msg)) return "系統錯誤: 伺服器尚未設定 GEMINI_API_KEY。";
