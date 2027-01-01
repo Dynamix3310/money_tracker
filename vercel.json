@@ -1,5 +1,10 @@
 {
   "functions": {
-    "api/gemini.ts": { "maxDuration": 300 }
+    "api/gemini.ts": {
+      "maxDuration": 300
+    },
+    "api/einvoice.ts": {
+      "maxDuration": 60
+    }
   }
 }

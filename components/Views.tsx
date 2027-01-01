@@ -155,7 +155,7 @@ const getCategoryBgColor = (category: string, type: string) => {
 };
 
 // --- Ledger View ---
-export const LedgerView = ({ transactions, categories: rawCategories, people, onAdd, onBatchAdd, onEmailSync, currentGroupId, userId, onDelete, onEdit, cardLogs, onManageRecurring, onLoadMore }: any) => {
+export const LedgerView = ({ transactions, categories: rawCategories, people, onAdd, onBatchAdd, onEmailSync, onEInvoiceSync, currentGroupId, userId, onDelete, onEdit, cardLogs, onManageRecurring, onLoadMore }: any) => {
     const categories = useMemo(() => [...rawCategories].sort((a: any, b: any) => (a.order || 0) - (b.order || 0)), [rawCategories]);
     const [viewMode, setViewMode] = useState<'list' | 'stats' | 'debts' | 'budget'>('list');
     const [searchTerm, setSearchTerm] = useState('');
@@ -330,6 +330,7 @@ export const LedgerView = ({ transactions, categories: rawCategories, people, on
                     <div className="flex gap-1.5 shrink-0">
                         <button onClick={onManageRecurring} className="text-indigo-600 p-2 rounded-lg bg-indigo-50 hover:bg-indigo-100 transition-colors" title="固定收支"><Repeat size={16} /></button>
                         <button onClick={onEmailSync} className="text-indigo-600 p-2 rounded-lg bg-indigo-50 hover:bg-indigo-100 transition-colors" title="Gmail 電子帳單"><Mail size={16} /></button>
+                        <button onClick={onEInvoiceSync} className="text-indigo-600 p-2 rounded-lg bg-indigo-50 hover:bg-indigo-100 transition-colors" title="發票載具匯入"><Receipt size={16} /></button>
                         <button onClick={onBatchAdd} className="text-indigo-600 p-2 rounded-lg bg-indigo-50 hover:bg-indigo-100 transition-colors" title="匯入發票/CSV"><FileSpreadsheet size={16} /></button>
                         <button onClick={onAdd} className="bg-indigo-600 text-white px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 whitespace-nowrap"><Plus size={14} /> 記一筆</button>
                     </div>

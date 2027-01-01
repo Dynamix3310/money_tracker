@@ -1,11 +1,12 @@
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { X, Download, Share2, Trash2, Camera, Loader2, ArrowUpRight, ArrowDownRight, Sparkles, Send, CheckCircle, Circle, Link as LinkIcon, Link2, Upload, ArrowRightLeft, Save, RefreshCw, Building2, Wallet, Landmark, Edit, Key, Settings, Repeat, AlertCircle, FileText, Image as ImageIcon, CreditCard, Copy, LogOut, Users, Split, Calculator, Wand2, PlusIcon, FileSpreadsheet, AlertTriangle, CheckSquare, Square, DollarSign, Clock, Calendar, PieChart, TrendingUp, Layers, Scale, ArrowRight, ChevronDown, ChevronLeft, ChevronRight, Coins, History } from 'lucide-react';
+import { X, Download, Share2, Trash2, Camera, Loader2, ArrowUpRight, ArrowDownRight, Sparkles, Send, CheckCircle, Circle, Link as LinkIcon, Link2, Upload, ArrowRightLeft, Save, RefreshCw, Building2, Wallet, Landmark, Edit, Key, Settings, Repeat, AlertCircle, FileText, Image as ImageIcon, CreditCard, Copy, LogOut, Users, Split, Calculator, Wand2, PlusIcon, FileSpreadsheet, AlertTriangle, CheckSquare, Square, DollarSign, Clock, Calendar, PieChart, TrendingUp, Layers, Scale, ArrowRight, ChevronDown, ChevronLeft, ChevronRight, Coins, History, Receipt } from 'lucide-react';
 import { RecurringRule, Person, Category, AssetHolding, Platform, CreditCardLog, Transaction, ChatMessage, BankAccount, InvestmentLot, Group } from '../types';
 import { addDoc, collection, deleteDoc, doc, serverTimestamp, Timestamp, updateDoc, getDocs, query, orderBy, where, increment, getDoc, writeBatch } from 'firebase/firestore';
 import { db, getCollectionPath, auth, getUserProfilePath } from '../services/firebase';
 import { callGemini } from '../services/gemini';
 import { StatementSource, FoundStatement, DEFAULT_SOURCES, loadSources, saveSources, loadPassword, savePassword, markProcessed, getGoogleClientId, getGmailToken, searchStatements, downloadAttachment, extractPdfContent, PdfPasswordError, getLastFound, setLastFound } from '../services/gmailStatements';
+import { CarrierInvoice, InvoiceItem, loadCarrier, saveCarrier, fetchCarrierInvoices, fetchInvoiceItems, invoicesToText, markInvoicesProcessed, EINVOICE_HINT, currentMonth } from '../services/einvoice';
 import { evaluateExpression, isExpression } from '../utils/calc';
 import { ALLOWED_CURRENCIES, PLATFORM_CURRENCIES, getSoloIncomeCategoryNames } from '../constants';
 import confetti from 'canvas-confetti';
@@ -659,12 +660,12 @@ export const DateTimeField = ({ value, onChange }: any) => {
     );
 };
 
-export const AddTransactionModal = ({ userId, groupId, people, categories, onClose, editData, rates, convert, accounts, successAnimationType }: any) => {
+export const AddTransactionModal = ({ userId, groupId, people, categories, onClose, editData, prefill, rates, convert, accounts, successAnimationType }: any) => {
     const chrome = useModalChrome(onClose);
     const [type, setType] = useState<'expense' | 'income'>(editData?.type || 'expense');
-    const [amount, setAmount] = useState(editData?.sourceAmount?.toString() || editData?.totalAmount?.toString() || '');
-    const [currency, setCurrency] = useState(editData?.sourceCurrency || editData?.currency || 'TWD');
-    const [description, setDescription] = useState(editData?.description || '');
+    const [amount, setAmount] = useState(editData?.sourceAmount?.toString() || editData?.totalAmount?.toString() || (!editData && prefill?.amount) || '');
+    const [currency, setCurrency] = useState(editData?.sourceCurrency || editData?.currency || (!editData && prefill?.currency) || 'TWD');
+    const [description, setDescription] = useState(editData?.description || (!editData && prefill?.description) || '');
     const [category, setCategory] = useState(editData?.category || '');
     const [date, setDate] = useState(editData?.date?.seconds ? toDateTimeLocal(new Date(editData.date.seconds * 1000)) : toDateTimeLocal(new Date()));
     const [payerMode, setPayerMode] = useState<'single' | 'multi'>('single');
@@ -2190,6 +2191,124 @@ export const EmailStatementSyncModal = ({ accounts, creditCards, onImport, onClo
                         </div>
                     );
                 })}
+            </div>
+        </div></div>
+    );
+};
+
+export const EInvoiceSyncModal = ({ onImport, onClose }: any) => {
+    const chrome = useModalChrome(onClose);
+    const initial = loadCarrier();
+    const [cardNo, setCardNo] = useState(initial.cardNo);
+    const [cardEncrypt, setCardEncrypt] = useState(initial.cardEncrypt);
+    const [showSettings, setShowSettings] = useState(!initial.cardNo || !initial.cardEncrypt);
+    const [month, setMonth] = useState(currentMonth());
+    const [invoices, setInvoices] = useState<CarrierInvoice[] | null>(null);
+    const [selected, setSelected] = useState<Set<string>>(new Set());
+    const [busy, setBusy] = useState<string | null>(null);
+    const [error, setError] = useState('');
+
+    const saveSettings = (no: string, enc: string) => { setCardNo(no); setCardEncrypt(enc); saveCarrier(no, enc); };
+    const shiftMonth = (delta: number) => {
+        const [y, m] = month.split('-').map(Number);
+        const d = new Date(y, m - 1 + delta, 1);
+        setMonth(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+        setInvoices(null);
+    };
+
+    const check = async () => {
+        setError(''); setBusy('check');
+        try {
+            const list = await fetchCarrierInvoices(month);
+            setInvoices(list);
+            setSelected(new Set(list.map(i => i.invNum)));
+        } catch (e: any) { setError(e?.message || '查詢失敗'); }
+        finally { setBusy(null); }
+    };
+
+    const toggle = (invNum: string) => setSelected(s => { const n = new Set(s); n.has(invNum) ? n.delete(invNum) : n.add(invNum); return n; });
+
+    const importSelected = async () => {
+        const picked = (invoices || []).filter(i => selected.has(i.invNum));
+        if (!picked.length) return;
+        setError(''); setBusy('import');
+        try {
+            // Item lines help the AI pick a category; a failed detail lookup just leaves them out.
+            const rows: { inv: CarrierInvoice; items?: InvoiceItem[] }[] = [];
+            for (let i = 0; i < picked.length; i += 4) {
+                const chunk = picked.slice(i, i + 4);
+                const items = await Promise.all(chunk.map((inv: CarrierInvoice) => fetchInvoiceItems(inv).catch(() => undefined)));
+                chunk.forEach((inv: CarrierInvoice, j: number) => rows.push({ inv, items: items[j] }));
+            }
+            const invNums = picked.map(i => i.invNum);
+            onImport({ target: 'ledger', text: invoicesToText(rows), hint: EINVOICE_HINT, onSaved: () => markInvoicesProcessed(invNums) });
+        } catch (e: any) { setError(e?.message || '匯入失敗'); }
+        finally { setBusy(null); }
+    };
+
+    const skipSelected = () => {
+        const invNums: string[] = Array.from(selected);
+        markInvoicesProcessed(invNums);
+        setInvoices((list: CarrierInvoice[] | null) => list && list.filter(i => !selected.has(i.invNum)));
+        setSelected(new Set());
+    };
+
+    const total = (invoices || []).filter(i => selected.has(i.invNum)).reduce((s, i) => s + i.amount, 0);
+
+    return (
+        <div className={styles.overlay} {...chrome}><div className={`${styles.content} max-w-lg`}>
+            <div className="flex justify-between items-center mb-1">
+                <h3 className="font-bold text-xl flex items-center gap-2"><Receipt size={20} className="text-indigo-600" /> 發票載具匯入</h3>
+                <button onClick={() => setShowSettings(v => !v)} className="text-slate-400 hover:text-slate-600 p-1"><Settings size={18} /></button>
+            </div>
+            <p className="text-xs text-slate-400 mb-4">從財政部抓手機條碼載具裡的雲端發票，交給 AI 分類，你確認後才寫入。匯入或略過過的發票不會再出現。</p>
+
+            {showSettings && (
+                <div className="space-y-3 mb-4 p-3 bg-slate-50 rounded-xl">
+                    <div>
+                        <label className={styles.label}>手機條碼</label>
+                        <input className={`${styles.input} font-mono`} value={cardNo} placeholder="/ABC1234" maxLength={8} autoCapitalize="characters" onChange={e => saveSettings(e.target.value.toUpperCase(), cardEncrypt)} />
+                    </div>
+                    <div>
+                        <label className={styles.label}>驗證碼（只存在這台裝置）</label>
+                        <input type="password" autoComplete="off" className={styles.input} value={cardEncrypt} placeholder="申請手機條碼時設定的驗證碼" onChange={e => saveSettings(cardNo, e.target.value)} />
+                    </div>
+                </div>
+            )}
+
+            <div className="space-y-3">
+                <div className="flex items-center gap-2">
+                    <button onClick={() => shiftMonth(-1)} className="p-2 rounded-lg bg-slate-100 text-slate-500"><ChevronLeft size={16} /></button>
+                    <div className="flex-1 text-center font-bold text-slate-700">{month.replace('-', ' 年 ')} 月</div>
+                    <button onClick={() => shiftMonth(1)} disabled={month >= currentMonth()} className="p-2 rounded-lg bg-slate-100 text-slate-500 disabled:opacity-30"><ChevronRight size={16} /></button>
+                </div>
+                <button onClick={check} disabled={busy !== null || !cardNo || !cardEncrypt} className={`${styles.btnPrimary} w-full`}>{busy === 'check' ? <><Loader2 size={16} className="animate-spin" /> 查詢中...</> : <><RefreshCw size={16} /> 查詢這個月的發票</>}</button>
+                {error && <div className="text-xs text-red-500 bg-red-50 p-3 rounded-lg">{error}</div>}
+                {invoices && invoices.length === 0 && <div className="text-center text-sm text-slate-400 py-4">這個月沒有新的發票</div>}
+                {invoices && invoices.length > 0 && (
+                    <>
+                        <div className="flex justify-between text-xs text-slate-500 px-1">
+                            <button onClick={() => setSelected(selected.size === invoices.length ? new Set() : new Set(invoices.map(i => i.invNum)))} className="font-bold text-indigo-600">{selected.size === invoices.length ? '全部取消' : '全選'}</button>
+                            <span>已選 {selected.size} 張，共 NT${fmt(total, 0)}</span>
+                        </div>
+                        <div className="space-y-1.5 max-h-72 overflow-y-auto">
+                            {invoices.map((inv: CarrierInvoice) => (
+                                <button key={inv.invNum} onClick={() => toggle(inv.invNum)} className={`w-full flex items-center gap-3 p-2.5 rounded-xl ring-1 text-left ${selected.has(inv.invNum) ? 'ring-indigo-300 bg-indigo-50/50' : 'ring-slate-200'}`}>
+                                    {selected.has(inv.invNum) ? <CheckSquare size={16} className="text-indigo-600 shrink-0" /> : <Square size={16} className="text-slate-300 shrink-0" />}
+                                    <div className="flex-1 min-w-0">
+                                        <div className="font-bold text-sm text-slate-800 truncate">{inv.sellerName || inv.sellerBan}</div>
+                                        <div className="text-[11px] text-slate-400">{inv.date} {inv.time.slice(0, 5)} • {inv.invNum}</div>
+                                    </div>
+                                    <div className="font-bold text-sm text-slate-700">NT${fmt(inv.amount, 0)}</div>
+                                </button>
+                            ))}
+                        </div>
+                        <div className="flex gap-2">
+                            <button onClick={importSelected} disabled={busy !== null || selected.size === 0} className={`${styles.btnPrimary} flex-1`}>{busy === 'import' ? <Loader2 size={16} className="animate-spin" /> : <Sparkles size={16} />} 分類並預覽</button>
+                            <button onClick={skipSelected} disabled={busy !== null || selected.size === 0} className={styles.btnSecondary}>略過</button>
+                        </div>
+                    </>
+                )}
             </div>
         </div></div>
     );

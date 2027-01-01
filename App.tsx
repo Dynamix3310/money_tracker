@@ -6,6 +6,7 @@ import { Wallet, TrendingUp, Home, Users, LineChart, Settings, Plus, Loader2, Sp
 import { auth, db, getCollectionPath, getUserProfilePath } from './services/firebase';
 import { fetchExchangeRates, fetchCryptoPrice, fetchStockPrice, getCachedRates } from './services/api';
 import { ADMIN_EMAILS } from './services/gemini';
+import { readQuickAdd, QuickAddPrefill } from './utils/quickAdd';
 // Charts (recharts), views and modals load on demand so the first paint ships far less JavaScript.
 const CashFlowBarChart = lazy(() => import('./components/Charts').then(m => ({ default: m.CashFlowBarChart })));
 const NetWorthAreaChart = lazy(() => import('./components/Charts').then(m => ({ default: m.NetWorthAreaChart })));
@@ -34,6 +35,7 @@ const EditAssetPriceModal = lazy(() => import('./components/Modals').then(m => (
 const AddDividendModal = lazy(() => import('./components/Modals').then(m => ({ default: m.AddDividendModal })));
 const PortfolioRebalanceModal = lazy(() => import('./components/Modals').then(m => ({ default: m.PortfolioRebalanceModal })));
 const EmailStatementSyncModal = lazy(() => import('./components/Modals').then(m => ({ default: m.EmailStatementSyncModal })));
+const EInvoiceSyncModal = lazy(() => import('./components/Modals').then(m => ({ default: m.EInvoiceSyncModal })));
 const ScreenshotSyncModal = lazy(() => import('./components/Modals').then(m => ({ default: m.ScreenshotSyncModal })));
 import { AssetHolding, Platform, BankAccount, BankTransaction, CreditCardInfo, CreditCardLog, Transaction, Person, Category, RecurringRule, NetWorthHistory, Group } from './types';
 import { AuthScreen } from './components/Auth';
@@ -132,6 +134,7 @@ export default function App() {
    const [confirmData, setConfirmData] = useState<{ title: string, message: string, action: () => void } | null>(null);
 
    // Batch Import Context
+   const [quickAddPrefill, setQuickAddPrefill] = useState<QuickAddPrefill | null>(null);
    const [batchConfig, setBatchConfig] = useState<{ target: 'ledger' | 'bank' | 'card', targetId?: string, text?: string, images?: string[], hint?: string, cardMap?: Record<string, string>, onSaved?: () => void, returnTo?: string } | null>(null);
 
    // Data Loading Helper
@@ -164,11 +167,12 @@ export default function App() {
 
    useEffect(() => {
       const params = new URLSearchParams(window.location.search);
-      const source = params.get('source');
-      if (source === 'shortcut-add') {
+      const quickAdd = readQuickAdd(params);
+      if (quickAdd) {
+         setQuickAddPrefill(quickAdd);
          setActiveTab('ledger');
          setActiveModal('add-trans');
-         setNotification("已透過捷徑快速啟動：記一筆");
+         setNotification(quickAdd.amount ? `已從捷徑帶入 ${quickAdd.amount} 元，確認後儲存` : "已透過捷徑快速啟動：記一筆");
          setTimeout(() => setNotification(null), 4000);
          window.history.replaceState({}, '', '/');
       }
@@ -714,7 +718,7 @@ export default function App() {
                   </div>
                )}
                {dataReady && activeTab === 'invest' && <PortfolioView holdings={holdings} platforms={platforms} onAddPlatform={() => setActiveModal('add-platform')} onManagePlatform={() => setActiveModal('manage-platforms')} onManageCash={(p: any) => { setSelectedItem(p); setActiveModal('manage-cash') }} onAddAsset={() => setActiveModal('add-asset')} onUpdatePrices={() => updateAssetPrices(true)} onEdit={(h: any) => { setSelectedItem(h); setActiveModal('edit-asset-price') }} onSell={(h: any) => { setSelectedItem(h); setActiveModal('sell') }} onDividend={() => setActiveModal('add-dividend')} onRebalance={() => setActiveModal('rebalance')} onScreenshotSync={() => setActiveModal('screenshot-sync')} baseCurrency={baseCurrency} rates={rates} convert={convert} CURRENCY_SYMBOLS={CURRENCY_SYMBOLS} />}
-               {dataReady && activeTab === 'ledger' && <LedgerView transactions={transactions} categories={categories} people={people} cardLogs={cardLogs} onLoadMore={handleLoadMoreTransactions} onAdd={() => setActiveModal('add-trans')} onEdit={(t: any) => { setSelectedItem(t); setActiveModal('edit-trans') }} currentGroupId={currentGroupId} userId={user?.uid} onDelete={(id: string) => confirmDelete(async () => { const t = transactions.find(tx => tx.id === id); if (t?.linkedBankTransactionId) { await deleteDoc(doc(db, getCollectionPath(user!.uid, null, 'bankLogs'), t.linkedBankTransactionId)); } await deleteDoc(doc(db, getCollectionPath(user!.uid, currentGroupId, 'transactions'), id)); }, '確定刪除此筆記帳資料?')} onManageRecurring={() => setActiveModal('manage-recurring')} onBatchAdd={() => setActiveModal('ai-batch')} onEmailSync={() => setActiveModal('email-sync')} />}
+               {dataReady && activeTab === 'ledger' && <LedgerView transactions={transactions} categories={categories} people={people} cardLogs={cardLogs} onLoadMore={handleLoadMoreTransactions} onAdd={() => setActiveModal('add-trans')} onEdit={(t: any) => { setSelectedItem(t); setActiveModal('edit-trans') }} currentGroupId={currentGroupId} userId={user?.uid} onDelete={(id: string) => confirmDelete(async () => { const t = transactions.find(tx => tx.id === id); if (t?.linkedBankTransactionId) { await deleteDoc(doc(db, getCollectionPath(user!.uid, null, 'bankLogs'), t.linkedBankTransactionId)); } await deleteDoc(doc(db, getCollectionPath(user!.uid, currentGroupId, 'transactions'), id)); }, '確定刪除此筆記帳資料?')} onManageRecurring={() => setActiveModal('manage-recurring')} onBatchAdd={() => setActiveModal('ai-batch')} onEmailSync={() => setActiveModal('email-sync')} onEInvoiceSync={() => setActiveModal('einvoice-sync')} />}
                {dataReady && activeTab === 'cash' && <CashView accounts={calculatedAccounts} creditCards={creditCards} onTransfer={() => setActiveModal('transfer')} onAddAccount={() => setActiveModal('add-account')} onManageAccount={() => setActiveModal('manage-accounts')} onAddCard={() => setActiveModal('add-card')} onManageCard={() => setActiveModal('manage-cards')} onViewAccount={(acc: any) => { setSelectedItem(acc); setActiveModal('view-bank') }} onViewCard={(card: any) => { setSelectedItem(card); setActiveModal('view-card') }} />}
                </Suspense>
             </div>
@@ -733,7 +737,7 @@ export default function App() {
          </nav>
          <Suspense fallback={<ModalFallback />}>
          {activeModal === 'settings' && <SettingsModal onClose={() => setActiveModal(null)} onExport={exportData} onExportCSV={exportCSV} onImport={handleImport} onGroupJoin={handleGroupJoin} onGroupCreate={handleCreateGroup} onGroupSwitch={handleSwitchGroup} currentGroupId={currentGroupId} groups={userGroups} user={user} categories={categories} onAddCategory={(name: string, type: string, budget: number) => addDoc(collection(db, getCollectionPath(user!.uid, currentGroupId, 'categories')), { name, type, budgetLimit: budget || 0 })} onUpdateCategory={(id: string, data: any) => updateDoc(doc(db, getCollectionPath(user!.uid, currentGroupId, 'categories'), id), data)} onDeleteCategory={(id: string) => confirmDelete(async () => await deleteDoc(doc(db, getCollectionPath(user!.uid, currentGroupId, 'categories'), id)), '確定刪除此分類? (需二次確認)')} currentTheme={themeColor} onSetTheme={setThemeColor} successAnimationType={successAnimationType} onSetAnimationType={handleSetAnimationType} />}
-         {(activeModal === 'add-trans' || activeModal === 'edit-trans') && <AddTransactionModal userId={user?.uid} groupId={currentGroupId} people={people} categories={categories} onClose={() => { setActiveModal(null); setSelectedItem(null) }} editData={selectedItem} rates={rates} convert={convert} accounts={calculatedAccounts} successAnimationType={successAnimationType} />}
+         {(activeModal === 'add-trans' || activeModal === 'edit-trans') && <AddTransactionModal userId={user?.uid} groupId={currentGroupId} people={people} categories={categories} onClose={() => { setActiveModal(null); setSelectedItem(null); setQuickAddPrefill(null) }} editData={selectedItem} prefill={activeModal === 'add-trans' ? quickAddPrefill : null} rates={rates} convert={convert} accounts={calculatedAccounts} successAnimationType={successAnimationType} />}
          {activeModal === 'ai-batch' && <AIBatchImportModal initialConfig={batchConfig} userId={user?.uid} groupId={currentGroupId} categories={categories} existingTransactions={transactions} accounts={accounts} creditCards={creditCards} existingBankLogs={bankLogs} existingCardLogs={cardLogs} people={people} onClose={() => { setActiveModal(batchConfig?.returnTo || null); setBatchConfig(null); }} />}
          {activeModal === 'manage-recurring' && <ManageRecurringModal rules={recurringRules} onClose={() => setActiveModal(null)} onAdd={() => setActiveModal('add-recurring')} onEdit={(r: any) => { setSelectedItem(r); setActiveModal('add-recurring') }} onDelete={(id: string) => confirmDelete(async () => await deleteDoc(doc(db, getCollectionPath(user!.uid, currentGroupId, 'recurring'), id)), '確定刪除此固定收支規則?')} />}
          {activeModal === 'add-recurring' && <AddRecurringModal userId={user?.uid} groupId={currentGroupId} people={people} categories={categories} onClose={() => { setActiveModal('manage-recurring'); setSelectedItem(null) }} editData={selectedItem} />}
@@ -746,6 +750,7 @@ export default function App() {
          {activeModal === 'sell' && selectedItem && <SellAssetModal holding={selectedItem} userId={user?.uid} onClose={() => { setActiveModal(null); setSelectedItem(null) }} />}
          {activeModal === 'add-dividend' && <AddDividendModal userId={user?.uid} groupId={currentGroupId} platforms={platforms} holdings={holdings} people={people} onClose={() => setActiveModal(null)} />}
          {activeModal === 'email-sync' && <EmailStatementSyncModal accounts={accounts} creditCards={creditCards} onClose={() => setActiveModal(null)} onImport={(cfg: any) => { setBatchConfig({ ...cfg, returnTo: 'email-sync' }); setActiveModal('ai-batch'); }} />}
+         {activeModal === 'einvoice-sync' && <EInvoiceSyncModal onClose={() => setActiveModal(null)} onImport={(cfg: any) => { setBatchConfig({ ...cfg, returnTo: 'einvoice-sync' }); setActiveModal('ai-batch'); }} />}
          {activeModal === 'screenshot-sync' && <ScreenshotSyncModal userId={user?.uid} platforms={platforms} holdings={holdings} onClose={() => setActiveModal(null)} />}
          {activeModal === 'rebalance' && <PortfolioRebalanceModal holdings={holdings} platforms={platforms} rates={rates} baseCurrency={baseCurrency} convert={convert} onClose={() => setActiveModal(null)} />}
          {(activeModal === 'add-account' || activeModal === 'edit-account') && <AddAccountModal userId={user?.uid} onClose={() => { setActiveModal(activeModal === 'edit-account' ? 'manage-accounts' : null); setSelectedItem(null) }} editData={selectedItem} />}
